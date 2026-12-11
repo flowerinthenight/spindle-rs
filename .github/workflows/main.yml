@@ -1,4 +1,3 @@
----
 name: main
 
 on:
@@ -24,10 +23,22 @@ jobs:
       run: |
         cargo build
 
+    - name: 'Start Spanner Emulator'
+      if: ${{ ! startsWith(github.event.ref, 'refs/tags/v') }}
+      run: |
+        docker run -d -p 9010:9010 -p 9020:9020 gcr.io/cloud-spanner-emulator/emulator:latest
+        echo "Waiting for Spanner Emulator to start..."
+        while ! nc -z localhost 9010; do
+          sleep 1
+        done
+        echo "Spanner Emulator is up and running."
+
     - name: 'Run tests'
       if: ${{ ! startsWith(github.event.ref, 'refs/tags/v') }}
       run: |
-        cargo test
+        cargo test -- --nocapture
+      env:
+        SPANNER_EMULATOR_HOST: localhost:9010
 
     - name: 'Release from tags'
       if: startsWith(github.event.ref, 'refs/tags/v')

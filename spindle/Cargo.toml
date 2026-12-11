@@ -9,11 +9,13 @@ repository = { workspace = true }
 keywords = { workspace = true }
 
 [dependencies]
-tokio = { workspace = true }
+google-cloud-gax = { workspace = true }
+google-cloud-googleapis = { workspace = true }
 google-cloud-spanner = { workspace = true }
-exp_backoff = { workspace = true }
 log = { workspace = true }
+rand = { workspace = true }
+thiserror = { workspace = true }
 time = { workspace = true }
-scopeguard = { workspace = true }
+tokio = { workspace = true }
+tokio-util = { workspace = true }
 uuid = { workspace = true }
-anyhow = { workspace = true }

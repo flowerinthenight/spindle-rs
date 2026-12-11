@@ -1,54 +1,142 @@
+use std::{env, process, time::Duration};
+
 use anyhow::Result;
-use ctrlc;
-use log::*;
-use spindle_rs::*;
-use std::{env, sync::mpsc::channel, thread, time::Duration};
+use google_cloud_spanner::{
+    admin::{AdminClientConfig, client::Client as AdminClient},
+    client::{Client, ClientConfig},
+};
+use log::{error, info};
+use spindle_rs::{LeaderState, Lock};
+use tokio_util::sync::CancellationToken;
 
-fn main() -> Result<()> {
+fn print_usage() {
+    eprintln!("Usage: example --db <db_path> [--table <table_name>] [--name <lock_name>] [--dbg]");
+    eprintln!("   or: example <db_path> <table_name> [lock_name]");
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
     env_logger::init();
-    let args: Vec<String> = env::args().collect();
+    let args: Vec<String> = env::args().skip(1).collect();
 
-    if args.len() < 3 {
-        error!("provide the db and table args");
+    let mut db_str = String::new();
+    let mut table = String::from("testlease");
+    let mut name = String::from("mylock");
+    let mut dbg = false;
+
+    let mut positional = Vec::new();
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "-db" | "--db" if i + 1 < args.len() => {
+                db_str = args[i + 1].clone();
+                i += 2;
+            }
+            "-table" | "--table" if i + 1 < args.len() => {
+                table = args[i + 1].clone();
+                i += 2;
+            }
+            "-name" | "--name" if i + 1 < args.len() => {
+                name = args[i + 1].clone();
+                i += 2;
+            }
+            "-dbg" | "--dbg" => {
+                dbg = true;
+                i += 1;
+            }
+            "-h" | "--help" => {
+                print_usage();
+                return Ok(());
+            }
+            other => {
+                positional.push(other.to_string());
+                i += 1;
+            }
+        }
+    }
+
+    if db_str.is_empty() && !positional.is_empty() {
+        db_str = positional[0].clone();
+        if positional.len() >= 2 {
+            table = positional[1].clone();
+        }
+        if positional.len() >= 3 {
+            name = positional[2].clone();
+        }
+    }
+
+    if db_str.is_empty() {
+        error!("provide the Spanner database path");
+        print_usage();
         return Ok(());
     }
 
-    // Optional (but faster) way of knowing if we
-    // are leader or not. 1 = leader, 0 = not.
-    let (tx_ldr, rx_ldr) = channel();
+    // Auth depends on the environment's ADC (or SPANNER_EMULATOR_HOST if set).
+    let client_config = ClientConfig::default().with_auth().await?;
+    let db = Client::new(db_str.clone(), client_config).await?;
 
-    let (tx, rx) = channel(); // for ctrl-c
-    ctrlc::set_handler(move || tx.send(()).unwrap())?;
-    let mut lock = LockBuilder::new()
-        .db(args[1].clone())
-        .table(args[2].clone())
-        .name("spindle-rs".to_string())
-        .lease_ms(3000)
-        .leader_tx(Some(tx_ldr)) // optional
-        .build();
+    let admin_config = AdminClientConfig::default().with_auth().await?;
+    let admin_client = AdminClient::new(admin_config).await?;
 
-    lock.run()?;
+    // Try running multiple instances of this binary in separate terminals
+    // pointing to the same database, table, and lock name. You should see:
+    // - Only one instance logs "doing leader work" at a time.
+    // - When you Ctrl+C the leader, it releases the lock and shuts down.
+    // - Another instance picks up leadership and starts doing work.
+    let id = format!("node-{}", process::id());
+    let id_cb = id.clone();
 
-    thread::spawn(move || {
-        loop {
-            match rx_ldr.recv() {
-                Ok(v) => info!("leader: {v}"),
-                Err(e) => error!("recv failed: {e}"),
-            };
+    let lock = Lock::builder()
+        .client(db.clone())
+        .database_admin_client(admin_client.database().clone())
+        .db(db_str)
+        .table(table)
+        .name(name)
+        .id(id.clone())
+        .duration(15)
+        .debug(dbg)
+        .leader_callback(move |leader_cancel: CancellationToken, state: LeaderState| {
+            let id = id_cb.clone();
+            if !state.leader {
+                info!("[{id}] lost leadership, stopping work");
+                return;
+            }
+
+            info!("[{id}] selected as leader, token: {}", state.token);
+
+            // Do leader work using leader_cancel; cancelled when leadership is lost.
+            // Use state.token as a fencing token for downstream conditional writes.
+            tokio::spawn(async move {
+                let mut ticker = tokio::time::interval(Duration::from_secs(2));
+                ticker.tick().await; // skip immediate first tick
+                loop {
+                    tokio::select! {
+                        _ = leader_cancel.cancelled() => {
+                            info!("[{id}] leader context cancelled");
+                            return;
+                        }
+                        _ = ticker.tick() => {
+                            info!("[{id}] doing leader work (token={})", state.token);
+                        }
+                    }
+                }
+            });
+        })
+        .build()?;
+
+    let cancel = CancellationToken::new();
+    let handle = lock.run(cancel.clone()).await?;
+
+    let cancel_sig = cancel.clone();
+    tokio::spawn(async move {
+        if tokio::signal::ctrl_c().await.is_ok() {
+            cancel_sig.cancel(); // triggers lock release if this node is the leader
         }
     });
 
-    // Wait for a bit before calling has_lock().
-    thread::sleep(Duration::from_secs(10));
-
-    // Traditional way of knowing whether we are
-    // leader or not (other than channels).
-    let (locked, node, token) = lock.has_lock();
-    info!("has_lock: {locked}, {node}, {token}");
-
-    // Wait for Ctrl-C.
-    rx.recv()?;
-    lock.close();
+    handle.await?;
+    db.close().await;
+    info!("[{id}] shut down");
 
     Ok(())
 }
