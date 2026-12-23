@@ -4,9 +4,12 @@
 
 ## Overview
 
-This crate implements distributed locking using [Cloud Spanner](https://cloud.google.com/spanner/) for GCP environments. It relies on Spanner's [TrueTime](https://cloud.google.com/spanner/docs/true-time-external-consistency) and [transactions](https://cloud.google.com/spanner/docs/transactions) support to achieve its locking mechanism. It is a Rust port of the original [spindle](https://github.com/flowerinthenight/spindle) (v3), which is written in Go.
+This crate implements distributed locking in Rust behind two Cargo features:
 
-For AWS environments, see **[spindle-cb](https://github.com/flowerinthenight/spindle-cb)** (built on [aws/clock-bound](https://github.com/aws/clock-bound) and PostgreSQL / Aurora DSQL) instead.
+- **`spanner` (default):** [Cloud Spanner](https://cloud.google.com/spanner/) and [TrueTime](https://cloud.google.com/spanner/docs/true-time-external-consistency) for GCP environments. Rust port of [spindle](https://github.com/flowerinthenight/spindle) (v3).
+- **`clockbound`:** PostgreSQL (including Aurora PostgreSQL and Aurora DSQL) and [AWS ClockBound](https://github.com/aws/clock-bound) 3.0 for AWS environments. Rust port of [spindle-cb](https://github.com/flowerinthenight/spindle-cb) (v3), using the pure-Rust `clock-bound` 3.0 crate with no CGO or C FFI required.
+
+Both backends share `LeaderState`, `LeaderCallback`, and table-name validation from `spindle_rs::common`.
 
 > [!IMPORTANT]
 > **Note on spindle v3 parity**: This implementation matches `spindle` v3, which is a major departure from earlier versions in terms of locking logic, schema, and API. Key changes:
@@ -102,9 +105,73 @@ The initial lock (when the lock record does not exist in the table yet) is acqui
 
 When a lock is active, participating processes detect lease expiration by checking the lock's `token` against Spanner's `CURRENT_TIMESTAMP()` within a read-write transaction. This ensures expiration checks strictly use Spanner's TrueTime, avoiding local clock drift issues. If the lease expires (for example, because the active leader crashed or was partitioned), the first process to successfully commit an `insert_or_update` takes over the lock in a single atomic network call, advancing `token` to its new commit timestamp. If the previous leader resumes after a pause, its next heartbeat fails with `Error::TokenSuperseded`, immediately cancelling its leader `CancellationToken` and dropping leadership.
 
+## Usage (AWS ClockBound + PostgreSQL)
+
+Enable the `clockbound` feature without default GCP/Spanner dependencies:
+
+```toml
+[dependencies]
+spindle_rs = { version = "...", default-features = false, features = ["clockbound"] }
+```
+
+The ClockBound 3.0 daemon must be running on the host (default SHM path `/var/run/clockbound/shm1` and VMClock device `/dev/vmclock0`). The PostgreSQL server clock is never consulted; expiry is evaluated strictly against ClockBound's `[earliest_ns, latest_ns]` interval, failing closed whenever the clock is not `SYNCHRONIZED`.
+
+```sql
+CREATE TABLE locktable (
+    name TEXT PRIMARY KEY,
+    owner TEXT NOT NULL,
+    token BIGINT NOT NULL,
+    lease_until BIGINT NOT NULL
+)
+```
+
+Pass either a `deadpool_postgres::Pool` (recommended for TLS or IAM auth) or a DSN (for plain `NoTls` connections), and optionally call `.ensure_table(true)` to run `CREATE TABLE IF NOT EXISTS` on startup:
+
+```rust
+use spindle_rs::clockbound::{LeaderState, Lock};
+use tokio_util::sync::CancellationToken;
+
+let lock = Lock::builder()
+    .dsn("postgres://postgres:postgres@localhost:5432/spindle")
+    .table("locktable")
+    .name("mylock")
+    .duration(10)
+    .ensure_table(true)
+    .leader_callback(|leader_cancel: CancellationToken, state: LeaderState| {
+        if !state.leader {
+            return;
+        }
+        // Use leader_cancel and monotonic state.token as in the Spanner backend.
+    })
+    .build()?;
+
+let cancel = CancellationToken::new();
+let handle = lock.run(cancel.clone()).await?;
+```
+
+A runnable binary is provided in [example-cb/src/main.rs](./example-cb/src/main.rs), and an Amazon Linux 2023 cloud-init script that builds and starts the ClockBound 3.0 daemon (no `clock-bound-ffi` / `libclockbound.so` required) is in [startup-aws-asg.sh](./startup-aws-asg.sh):
+
+```bash
+# Build the standalone ClockBound example binary:
+$ cargo build --release -p example-cb
+
+# Verify ClockBound 3.0 shared-memory readings on EC2:
+$ ./target/release/example-cb --check-clock
+
+# Run leader election against PostgreSQL:
+$ RUST_LOG=info ./target/release/example-cb \
+  --dsn postgres://postgres:pass@host:5432/spindle \
+  --table locktable \
+  --name mylock \
+  --dbg
+```
+
 ## Formal verification (TLA+)
 
-A TLA+ specification of the locking protocol is provided in [spindle_tla.tla](./spindle_tla.tla) with model checking configuration in [spindle_tla.cfg](./spindle_tla.cfg). It models initial acquisition, CAS heartbeats, superseded heartbeats, lease-expiry step-down, atomic takeover, and graceful release, and verifies `UniqueTokens`, `AtMostOneDBLeader`, `AtMostOneActiveLeader`, `ValidDBToken`, and `DBOwnerConsistency`.
+TLA+ specifications and model-checking configs are included for both backends:
+
+- **Spanner (TrueTime):** [spindle_tla.tla](./spindle_tla.tla) and [spindle_tla.cfg](./spindle_tla.cfg). Verifies `UniqueTokens`, `AtMostOneDBLeader`, `AtMostOneActiveLeader`, `ValidDBToken`, and `DBOwnerConsistency`.
+- **ClockBound + PostgreSQL:** [spindle_cb_tla.tla](./spindle_cb_tla.tla) and [spindle_cb_tla.cfg](./spindle_cb_tla.cfg). Verifies `UniqueTokens`, `AtMostOneDBLeader`, `ValidDBToken`, `MutualExclusion`, and `MonotonicDBToken`.
 
 ## Example
 

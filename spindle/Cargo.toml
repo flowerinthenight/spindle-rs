@@ -1,6 +1,6 @@
 [package]
 name = "spindle_rs"
-description = "A distributed locking crate built on Cloud Spanner and TrueTime."
+description = "A distributed locking crate supporting Cloud Spanner (TrueTime) and PostgreSQL (AWS ClockBound)."
 version = { workspace = true }
 edition = { workspace = true }
 authors = { workspace = true }
@@ -8,14 +8,42 @@ license = { workspace = true }
 repository = { workspace = true }
 keywords = { workspace = true }
 
+[features]
+default = ["spanner"]
+spanner = [
+    "dep:google-cloud-gax",
+    "dep:google-cloud-googleapis",
+    "dep:google-cloud-spanner",
+    "dep:time",
+]
+clockbound = [
+    "dep:clock-bound",
+    "dep:deadpool-postgres",
+    "dep:tokio-postgres",
+]
+
 [dependencies]
-google-cloud-gax = { workspace = true }
-google-cloud-googleapis = { workspace = true }
-google-cloud-spanner = { workspace = true }
+clock-bound = { workspace = true, optional = true }
+deadpool-postgres = { workspace = true, optional = true }
+google-cloud-gax = { workspace = true, optional = true }
+google-cloud-googleapis = { workspace = true, optional = true }
+google-cloud-spanner = { workspace = true, optional = true }
 log = { workspace = true }
 rand = { workspace = true }
 thiserror = { workspace = true }
-time = { workspace = true }
+time = { workspace = true, optional = true }
 tokio = { workspace = true }
+tokio-postgres = { workspace = true, optional = true }
 tokio-util = { workspace = true }
 uuid = { workspace = true }
+
+[dev-dependencies]
+clock-bound = { version = "3.0.0", features = ["test-utils"] }
+
+[[test]]
+name = "emulator_test"
+required-features = ["spanner"]
+
+[[test]]
+name = "postgres_test"
+required-features = ["clockbound"]

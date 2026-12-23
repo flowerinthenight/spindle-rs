@@ -6,6 +6,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+use crate::common::{DEFAULT_DURATION_SECS, MIN_DURATION_SECS, is_valid_table_name};
+pub use crate::common::{LeaderCallback, LeaderState};
 use google_cloud_gax::{
     grpc::{Code, Status},
     retry::TryAs,
@@ -25,9 +27,6 @@ use time::OffsetDateTime;
 use tokio::{sync::mpsc, task::JoinHandle};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
-
-const DEFAULT_DURATION_SECS: u64 = 10;
-const MIN_DURATION_SECS: u64 = 5;
 
 /// Errors returned by `spindle_rs`.
 #[derive(thiserror::Error, Debug)]
@@ -82,22 +81,6 @@ pub enum Error {
     #[error("{0}")]
     Other(String),
 }
-
-/// Represents the leadership state passed to [`LeaderCallback`].
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct LeaderState {
-    /// `true` if the current node holds the lock and is the leader.
-    pub leader: bool,
-    /// The fencing token (Spanner commit timestamp in Unix nanoseconds) of the current lock.
-    pub token: i64,
-}
-
-/// Callback invoked when leadership is acquired or lost.
-///
-/// IMPORTANT: This callback must not block. When `state.leader` is `true`, the
-/// provided [`CancellationToken`] is cancelled when leadership is lost. Use
-/// `state.token` as a monotonic fencing token for downstream conditional writes.
-pub type LeaderCallback = Arc<dyn Fn(CancellationToken, LeaderState) + Send + Sync>;
 
 struct CbEvent {
     leader: bool,
@@ -839,17 +822,6 @@ impl LockBuilder {
             }),
         })
     }
-}
-
-pub(crate) fn is_valid_table_name(table: &str) -> bool {
-    let mut bytes = table.bytes();
-    let Some(first) = bytes.next() else {
-        return false;
-    };
-    if !(first.is_ascii_alphabetic() || first == b'_') {
-        return false;
-    }
-    bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
 
 pub(crate) fn err_already_exists(status: &Status) -> bool {
