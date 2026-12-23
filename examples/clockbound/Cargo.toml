@@ -1,14 +1,12 @@
 [package]
-name = "example"
+name = "example-cb"
 version = { workspace = true }
 edition = { workspace = true }
 
 [dependencies]
-spindle_rs = { path = "../spindle" }
+spindle_rs = { path = "../../spindle", default-features = false, features = ["clockbound"] }
 anyhow = { workspace = true }
 env_logger = { workspace = true }
-google-cloud-spanner = { workspace = true }
 log = { workspace = true }
-rustls = { workspace = true }
 tokio = { workspace = true }
 tokio-util = { workspace = true }

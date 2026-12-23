@@ -155,7 +155,7 @@ let cancel = CancellationToken::new();
 let handle = lock.run(cancel.clone()).await?;
 ```
 
-A runnable binary is provided in [example-cb/src/main.rs](./example-cb/src/main.rs), and an Amazon Linux 2023 cloud-init script that builds and starts the ClockBound 3.0 daemon (no `clock-bound-ffi` / `libclockbound.so` required) is in [startup-aws-asg.sh](./startup-aws-asg.sh):
+A runnable binary is provided in [examples/clockbound/src/main.rs](./examples/clockbound/src/main.rs), and an Amazon Linux 2023 cloud-init script that builds and starts the ClockBound 3.0 daemon (no `clock-bound-ffi` / `libclockbound.so` required) is in [startup-aws-asg.sh](./startup-aws-asg.sh):
 
 ```bash
 # Build the standalone ClockBound example binary:
@@ -181,7 +181,7 @@ TLA+ specifications and model-checking configs are included for both backends:
 
 ## Example
 
-A sample binary in [example/src/main.rs](./example/src/main.rs) demonstrates the mechanism through logs. You can run multiple processes in separate terminals:
+A sample binary in [examples/spanner/src/main.rs](./examples/spanner/src/main.rs) demonstrates the mechanism through logs. You can run multiple processes in separate terminals:
 
 ```bash
 $ git clone https://github.com/flowerinthenight/spindle-rs
