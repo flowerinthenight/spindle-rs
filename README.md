@@ -52,8 +52,10 @@ use tokio_util::sync::CancellationToken;
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let db_path = "projects/p/instances/i/databases/db".to_string();
-    let db = Client::new(db_path.clone(), ClientConfig::default().with_auth().await?).await?;
-    let admin = AdminClient::new(AdminClientConfig::default().with_auth().await?).await?;
+    let db_cfg = ClientConfig::default().with_auth().await?;
+    let db = Client::new(db_path.clone(), db_cfg).await?;
+    let admin_cfg = AdminClientConfig::default().with_auth().await?;
+    let admin = AdminClient::new(admin_cfg).await?;
 
     let lock = Lock::builder()
         .client(db.clone())
@@ -62,18 +64,20 @@ async fn main() -> anyhow::Result<()> {
         .table("locktable")
         .name("mylock")
         .duration(10)
-        .leader_callback(|leader_cancel: CancellationToken, state: LeaderState| {
+        .leader_callback(|leader_cancel: CancellationToken,
+                          state: LeaderState| {
             if !state.leader {
                 return; // lost leadership
             }
 
-            // Do leader work using leader_cancel; cancelled when leadership is lost.
-            // Use state.token as a fencing token for downstream conditional writes.
-            // NOTE: Use the token monotonically (e.g. >= state.token) as heartbeats
-            // will advance the token stored in the database.
-            // IMPORTANT: You must honor `leader_cancel` to avoid split-brain scenarios.
+            // Do leader work with leader_cancel; cancelled on lease loss.
+            // Use state.token as a fencing token for conditional writes.
+            // NOTE: Use the token monotonically (e.g. >= state.token)
+            // because heartbeats advance the token stored in the database.
+            // IMPORTANT: Honor `leader_cancel` to avoid split-brain.
             tokio::spawn(async move {
-                let mut ticker = tokio::time::interval(Duration::from_secs(1));
+                let mut ticker =
+                    tokio::time::interval(Duration::from_secs(1));
                 loop {
                     tokio::select! {
                         _ = leader_cancel.cancelled() => return,
@@ -89,7 +93,7 @@ async fn main() -> anyhow::Result<()> {
     let cancel = CancellationToken::new();
     let handle = lock.run(cancel.clone()).await?;
 
-    // On Ctrl-C, cancel triggers graceful lock release if this node is the leader.
+    // On Ctrl-C, cancel triggers graceful lock release if we are leader.
     tokio::signal::ctrl_c().await?;
     cancel.cancel();
     handle.await?;
@@ -110,8 +114,10 @@ When a lock is active, participating processes detect lease expiration by checki
 Enable the `clockbound` feature without default GCP/Spanner dependencies:
 
 ```toml
-[dependencies]
-spindle_rs = { version = "...", default-features = false, features = ["clockbound"] }
+[dependencies.spindle_rs]
+version = "1.3"
+default-features = false
+features = ["clockbound"]
 ```
 
 The ClockBound 3.0 daemon must be running on the host (default SHM path `/var/run/clockbound/shm1` and VMClock device `/dev/vmclock0`). The PostgreSQL server clock is never consulted; expiry is evaluated strictly against ClockBound's `[earliest_ns, latest_ns]` interval, failing closed whenever the clock is not `SYNCHRONIZED`.
@@ -141,7 +147,7 @@ let lock = Lock::builder()
         if !state.leader {
             return;
         }
-        // Use leader_cancel and monotonic state.token as in the Spanner backend.
+        // Use leader_cancel and monotonic state.token as with Spanner.
     })
     .build()?;
 
