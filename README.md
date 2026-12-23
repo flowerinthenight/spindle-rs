@@ -1,4 +1,4 @@
-[![main](https://github.com/flowerinthenight/spindle-rs/actions/workflows/main.yml/badge.svg)](https://github.com/flowerinthenight/spindle-rs/actions/workflows/main.yml)
+[![default](https://github.com/flowerinthenight/spindle-rs/actions/workflows/default.yml/badge.svg)](https://github.com/flowerinthenight/spindle-rs/actions/workflows/default.yml)
 [![crates.io](https://img.shields.io/crates/v/spindle_rs)](https://crates.io/crates/spindle_rs)
 [![docs-rs](https://img.shields.io/docsrs/spindle_rs)](https://docs.rs/spindle_rs/latest/spindle_rs/)
 
